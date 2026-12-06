@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.4.0"
+VERSION="0.5.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -246,14 +246,94 @@ get_weather_description() {
 json_get() {
 	jq -r "$1" <<<"$RESPONSE"
 }
+
+calculate_pressure_trend() {
+	local current_time="$1"
+	local current_pressure="$2"
+	local pressure_unit="$3"
+	local current_epoch
+	local target_epoch
+	local timestamp_epoch
+	local distance
+	local best_distance
+	local best_pressure
+	local pressure
+	local index
+	local period
+	local delta_3h="indisponible"
+	local delta_6h="indisponible"
+	local arrow="?"
+	local -a hourly_times hourly_pressures
+
+	if ! [[ "$current_pressure" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+		return 1
+	fi
+
+	current_epoch=$(date -u -d "$current_time" +%s) || return 1
+	mapfile -t hourly_times < <(json_get '.hourly.time[]?')
+	mapfile -t hourly_pressures < <(json_get '.hourly.pressure_msl[]?')
+
+	if ((${#hourly_times[@]} != ${#hourly_pressures[@]})); then
+		return 1
+	fi
+
+	for period in 3 6; do
+		target_epoch=$((current_epoch - period * 3600))
+		best_distance=2147483647
+		best_pressure=""
+
+		for ((index = 0; index < ${#hourly_times[@]}; index++)); do
+			pressure="${hourly_pressures[index]}"
+			if ! [[ "$pressure" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+				continue
+			fi
+
+			timestamp_epoch=$(date -u -d "${hourly_times[index]}" +%s 2>/dev/null) || continue
+			distance=$((timestamp_epoch - target_epoch))
+			((distance < 0)) && distance=$((-distance))
+
+			if ((distance < best_distance)); then
+				best_distance=$distance
+				best_pressure=$pressure
+			fi
+		done
+
+		if ((best_distance > 1800)) || [[ -z "$best_pressure" ]]; then
+			continue
+		fi
+
+		if [[ "$period" == 3 ]]; then
+			delta_3h=$(LC_ALL=C awk -v current="$current_pressure" -v previous="$best_pressure" 'BEGIN { printf "%+.1f", current - previous }')
+		else
+			delta_6h=$(LC_ALL=C awk -v current="$current_pressure" -v previous="$best_pressure" 'BEGIN { printf "%+.1f", current - previous }')
+		fi
+	done
+
+	if [[ "$delta_3h" != "indisponible" ]]; then
+		arrow=$(LC_ALL=C awk -v delta="$delta_3h" 'BEGIN { if (delta > 0) print "↗"; else if (delta < 0) print "↘"; else print "→" }')
+	elif [[ "$delta_6h" != "indisponible" ]]; then
+		arrow=$(LC_ALL=C awk -v delta="$delta_6h" 'BEGIN { if (delta > 0) print "↗"; else if (delta < 0) print "↘"; else print "→" }')
+	fi
+
+	printf '%s (%s %s / 3h, %s %s / 6h)' "$arrow" "$delta_3h" "$pressure_unit" "$delta_6h" "$pressure_unit"
+}
+
 # Extraction des données pour l'affichage classique
 get_weather_data() {
-	TEMP=$(json_get '.current.temperature_2m')
-	TEMP_MAX=$(json_get '.daily.temperature_2m_max[0]')
-	TEMP_MIN=$(json_get '.daily.temperature_2m_min[0]')
+	CURRENT_TIME=$(json_get '.current.time')
+	CURRENT_DATE="${CURRENT_TIME%%T*}"
+	TODAY_INDEX=$(jq -r --arg current_date "$CURRENT_DATE" '.daily.time | index($current_date) // empty' <<<"$RESPONSE")
+	if ! [[ "$TODAY_INDEX" =~ ^[0-9]+$ ]]; then
+		echo "Erreur : impossible de trouver les données météo pour aujourd'hui." >&2
+		return 1
+	fi
 
-	SUNRISE_ISO=$(json_get '.daily.sunrise[0]')
-	SUNSET_ISO=$(json_get '.daily.sunset[0]')
+	TEMP=$(json_get '.current.temperature_2m')
+	TEMP_MAX=$(json_get ".daily.temperature_2m_max[$TODAY_INDEX]")
+	TEMP_MIN=$(json_get ".daily.temperature_2m_min[$TODAY_INDEX]")
+
+	SUNRISE_ISO=$(json_get ".daily.sunrise[$TODAY_INDEX]")
+	SUNSET_ISO=$(json_get ".daily.sunset[$TODAY_INDEX]")
 	SUNRISE=$(date -d "$SUNRISE_ISO" "+%H:%M")
 	SUNSET=$(date -d "$SUNSET_ISO" "+%H:%M")
 	SUNRISE_SEC=$(date -d "$SUNRISE_ISO" +%s)
@@ -277,6 +357,10 @@ get_weather_data() {
 
 	PRESSURE=$(json_get '.current.pressure_msl')
 	PRESS_UNIT=$(json_get '.current_units.pressure_msl')
+	if [[ "$PRESS_UNIT" == "hPa" ]]; then
+		PRESS_UNIT="mbar"
+	fi
+	PRESSURE_TREND=$(calculate_pressure_trend "$CURRENT_TIME" "$PRESSURE" "$PRESS_UNIT") || PRESSURE_TREND="tendance indisponible"
 
 	CODE=$(json_get '.current.weather_code')
 	CONDITION=$(get_weather_description "$CODE")
@@ -295,17 +379,24 @@ get_weather_data() {
 # Fonction pour construire la requête API
 build_api_url() {
 	local current_metrics="$1"
-	local daily_metrics="$2"
-	local API_URL="https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=${current_metrics}&daily=${daily_metrics}&timezone=auto&forecast_days=1"
+	local hourly_metrics="$2"
+	local daily_metrics="$3"
+	local API_URL="https://api.open-meteo.com/v1/forecast"
+	API_URL+="?latitude=${LAT}&longitude=${LON}"
+	API_URL+="&current=${current_metrics}"
+	API_URL+="&hourly=${hourly_metrics}"
+	API_URL+="&daily=${daily_metrics}"
+	API_URL+="&timezone=auto&past_days=1&forecast_days=1"
 	echo "$API_URL"
 }
 
 # Fonction de requête api open-meteo.com
 fetch_weather() {
 	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,pressure_msl"
+	local hourly_metrics="pressure_msl"
 	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset"
 
-	local API_URL=$(build_api_url "$current_metrics" "$daily_metrics")
+	local API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
 	RESPONSE=$(curl -fsSL "$API_URL")
 
 	if [ -z "$RESPONSE" ]; then
@@ -338,7 +429,7 @@ display_weather() {
 	echo " Conditions             : ${CONDITION}"
 	echo " Humidité               : ${HUMIDITY} ${HUM_UNIT}"
 	echo " Vent                   : ${WIND} ${WIND_UNIT}"
-	echo " Pression atmosphérique : ${PRESSURE} ${PRESS_UNIT}"
+	echo " Pression atmosphérique : ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
 	echo "=================================================="
 }
 
@@ -404,7 +495,7 @@ main() {
 		exit 0
 	fi
 	# On initialise les données
-	get_weather_data
+	get_weather_data || exit 1
 	# On affiche la météo
 	display_weather
 }
