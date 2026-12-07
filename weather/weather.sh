@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.5.0"
+VERSION="0.6.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -217,7 +217,16 @@ get_coordinates() {
 	MATCHED_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$INDEX].name")
 	REGION=$(echo "$GEO_RESPONSE" | jq -r ".results[$INDEX].admin1 // \"\"")
 	COUNTRY=$(echo "$GEO_RESPONSE" | jq -r ".results[$INDEX].country // \"\"")
+	COUNTRY_CODE=$(echo "$GEO_RESPONSE" | jq -r ".results[$INDEX].country_code // \"\"")
 }
+# Convertit un code pays ISO 3166-1 alpha-2 en emoji drapeau
+country_code_to_flag() {
+	local code="${1:-}"
+	if [[ "$code" =~ ^[A-Za-z]{2}$ ]]; then
+		printf '%s' "${code^^}"
+	fi
+}
+
 # Fonction pour traduire le weather_code WMO
 get_weather_description() {
 	case "$1" in
@@ -367,7 +376,8 @@ get_weather_data() {
 
 	LOCATION_STR="$MATCHED_NAME"
 	[ -n "$REGION" ] && LOCATION_STR="$LOCATION_STR, $REGION"
-	[ -n "$COUNTRY" ] && LOCATION_STR="$LOCATION_STR, $COUNTRY"
+	COUNTRY_FLAG=$(country_code_to_flag "$COUNTRY_CODE")
+	[ -n "$COUNTRY" ] && LOCATION_STR="$LOCATION_STR, ${COUNTRY_FLAG:+$COUNTRY_FLAG }$COUNTRY"
 	# Extraction du fuseau horaire renvoyé par l'API (ex: America/Toronto)
 	API_TZ=$(json_get '.timezone // "UTC"')
 	# Extraction et mise en forme des dates/heures
@@ -419,17 +429,17 @@ display_weather() {
 	echo " Heure locale (ici)  : ${LOCAL_TIME}"
 	echo " Heure du lieu       : ${DEST_TIME}"
 	echo "--------------------------------------------------"
-	echo " Lever du soleil       : ${SUNRISE}"
-	echo " Coucher du soleil     : ${SUNSET}"
+	echo " Lever du soleil       : 🌅 ${SUNRISE}"
+	echo " Coucher du soleil     : 🌇 ${SUNSET}"
 	echo " Durée du jour         : ${DAYLIGHT_DURATION}"
 	echo "--------------------------------------------------"
-	echo " Température            : ${TEMP} ${TEMP_UNIT} (Ressenti : ${APPARENT} ${TEMP_UNIT})"
-	echo " Maximum aujourd'hui    : ${TEMP_MAX} ${TEMP_UNIT}"
-	echo " Minimum aujourd'hui    : ${TEMP_MIN} ${TEMP_UNIT}"
+	echo " Température            : 🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti : ${APPARENT} ${TEMP_UNIT})"
+	echo " Maximum aujourd'hui    : 🌡️ ${TEMP_MAX} ${TEMP_UNIT}"
+	echo " Minimum aujourd'hui    : 🌡️ ${TEMP_MIN} ${TEMP_UNIT}"
 	echo " Conditions             : ${CONDITION}"
-	echo " Humidité               : ${HUMIDITY} ${HUM_UNIT}"
-	echo " Vent                   : ${WIND} ${WIND_UNIT}"
-	echo " Pression atmosphérique : ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
+	echo " Humidité               : 💧 ${HUMIDITY} ${HUM_UNIT}"
+	echo " Vent                   : 💨 ${WIND} ${WIND_UNIT}"
+	echo " Pression atmosphérique : ⏲️ ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
 	echo "=================================================="
 }
 
