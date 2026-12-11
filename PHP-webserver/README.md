@@ -1,6 +1,6 @@
 ## Start-Webserver
 
-`start-webserveur` démarre le serveur Web intégré de PHP pour le projet situé
+`start-webserver` démarre le serveur Web intégré de PHP pour le projet situé
 dans le répertoire courant.
 
 Le serveur écoute sur `localhost:8000` et utilise le dossier `public/` comme
@@ -31,9 +31,9 @@ Téléchargez ensuite le fichier et rendez-le exécutable :
 
 ```bash
 curl -fsSL \
-  -o start-webserveur \
-  https://raw.githubusercontent.com/FranckBlanchard/shell-scripts/master/PHP-webserver/start-webserveur
-chmod +x start-webserveur
+  -o start-webserver \
+  https://raw.githubusercontent.com/FranckBlanchard/shell-scripts/master/PHP-webserver/start-webserver
+chmod +x start-webserver
 ```
 
 Le projet doit notamment contenir le dossier `public/`, qui sera utilisé comme
@@ -45,7 +45,7 @@ comme indiqué dans la section [Utilisation](#utilisation).
 Depuis la racine du projet, lancez :
 
 ```bash
-./start-webserveur
+./start-webserver
 ```
 
 Ouvrez ensuite [http://localhost:8000](http://localhost:8000) dans votre
@@ -53,7 +53,7 @@ navigateur. Pour arrêter le serveur, utilisez `Ctrl+C` dans le terminal.
 
 ### Personnalisation
 
-Les paramètres sont regroupés au début du script `start-webserveur` :
+Les paramètres sont regroupés au début du script `start-webserver` :
 
 - `HOST`, `PORT` et `DOCUMENT_ROOT` définissent l'adresse, le port et le dossier
   servi.

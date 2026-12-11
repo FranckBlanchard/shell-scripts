@@ -3,8 +3,10 @@
 `weather` affiche les conditions météorologiques actuelles et les températures
 minimale et maximale du jour pour une ville.
 
-Le script utilise les services de géocodage et de prévisions d'Open-Meteo. Une
-connexion Internet est nécessaire. Aucune clé API n'est requise.
+Le script utilise les services de géocodage et de prévisions
+d'[Open-Meteo](https://open-meteo.com/). Une connexion Internet est nécessaire.
+Aucune clé API n'est requise. Consultez la
+[documentation de l'API](https://open-meteo.com/en/docs) pour plus de détails.
 
 ### Prérequis
 

@@ -13,7 +13,13 @@ Ce projet est distribué sous licence MIT. Vous êtes libre d'utiliser, de modif
 
 ### Start-Webserver
 
-**start-webserver** est un simple script shell, qui demarre le serveur interne de PHP.
+
+`start-webserver` démarre le serveur Web intégré de PHP pour le projet situé
+dans le répertoire courant.
+
+Le serveur écoute sur `localhost:8000` et utilise le dossier `public/` comme
+racine Web. Ce serveur est destiné au développement et ne doit pas être utilisé
+en production.
 
 
 [👉 Voir la documentation complète et l'usage de ce script](./PHP-webserver/README.md)
@@ -23,7 +29,13 @@ Ce projet est distribué sous licence MIT. Vous êtes libre d'utiliser, de modif
 ### weather
 
 
-**weather** affiche la météo actuel d'une ville dans le monde.
+`weather` affiche les conditions météorologiques actuelles et les températures
+minimale et maximale du jour pour une ville.
+
+Le script utilise les services de géocodage et de prévisions
+d'[Open-Meteo](https://open-meteo.com/). Une connexion Internet est nécessaire.
+Aucune clé API n'est requise. Consultez la
+[documentation de l'API](https://open-meteo.com/en/docs) pour plus de détails.
 
 
 [👉 Voir la documentation complète et l'usage de ce script](./weather/README.md)
