@@ -41,7 +41,6 @@
 ## Vérification
 
 - Contrôle syntaxique : `bash -n <script>`.
-- `shellcheck` est disponible mais signale des avertissements préexistants : `SC2129` dans `build-readme.sh`, `SC2155` dans `weather/weather.sh`.
 - Contrôler que la documentation générée est à jour : `./build-readme.sh` puis `git diff README.md` (le diff doit correspondre aux modifications apportées).
 - `weather` nécessite Internet, `curl` et `jq`. `PHP-webserver/start-webserver` nécessite `php`, Xdebug 2 (`xdebug.so`, options `xdebug.remote_*`) et un dossier `public/` dans le projet cible ; le script code en dur cette configuration Xdebug 2, ne pas la migrer vers Xdebug 3. Pas de tests hors ligne.
 
