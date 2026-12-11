@@ -1,9 +1,9 @@
 # Shell-scripts
 
-Dépots de scripts Shell pour utiliser avec des systèmes Linux.
+Dépôt de scripts shell à utiliser avec des systèmes Linux.
 
-Le dépot a été créé dans le but de regrouper des scripts shells utilisable au quotidien.
-Chaque script est enregistré dans un repertoire dédié.
+Le dépôt a été créé dans le but de regrouper des scripts shell utilisables au quotidien.
+Chaque script est enregistré dans un répertoire dédié.
 
 ## Licence
 
