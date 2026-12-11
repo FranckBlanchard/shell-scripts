@@ -176,13 +176,15 @@ check_latest_version() {
 get_coordinates() {
 	local QUERY="$1"
 
-	local FIRST_WORD=$(echo "$QUERY" | awk '{print $1}')
-	local ENCODED_FIRST=$(jq -rn --arg x "$FIRST_WORD" '$x | @uri')
+	local FIRST_WORD ENCODED_FIRST GEO_RESPONSE RESULTS_COUNT
+
+	FIRST_WORD=$(echo "$QUERY" | awk '{print $1}')
+	ENCODED_FIRST=$(jq -rn --arg x "$FIRST_WORD" '$x | @uri')
 
 	local GEO_URL="https://geocoding-api.open-meteo.com/v1/search?name=${ENCODED_FIRST}&count=20&language=fr&format=json"
-	local GEO_RESPONSE=$(curl -s "$GEO_URL")
+	GEO_RESPONSE=$(curl -s "$GEO_URL")
 
-	local RESULTS_COUNT=$(echo "$GEO_RESPONSE" | jq -r '.results | length // 0' 2>/dev/null)
+	RESULTS_COUNT=$(echo "$GEO_RESPONSE" | jq -r '.results | length // 0' 2>/dev/null)
 
 	if ! [[ "$RESULTS_COUNT" =~ ^[0-9]+$ ]] || [ "$RESULTS_COUNT" -eq 0 ]; then
 		echo "Erreur : Impossible de trouver la localité '$QUERY'." >&2
@@ -190,16 +192,18 @@ get_coordinates() {
 	fi
 
 	local INDEX=-1
-	local QUERY_LOWER=$(echo "$QUERY" | tr '[:upper:]' '[:lower:]')
-	local NUM_WORDS=$(echo "$QUERY" | wc -w)
+	local QUERY_LOWER NUM_WORDS C_NAME A_NAME COUNTRY_NAME
+
+	QUERY_LOWER=$(echo "$QUERY" | tr '[:upper:]' '[:lower:]')
+	NUM_WORDS=$(echo "$QUERY" | wc -w)
 
 	if [ "$NUM_WORDS" -eq 1 ]; then
 		INDEX=0
 	else
 		for ((i = 0; i < RESULTS_COUNT; i++)); do
-			local C_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].name // \"\"" | tr '[:upper:]' '[:lower:]')
-			local A_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].admin1 // \"\"" | tr '[:upper:]' '[:lower:]')
-			local COUNTRY_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].country // \"\"" | tr '[:upper:]' '[:lower:]')
+			C_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].name // \"\"" | tr '[:upper:]' '[:lower:]')
+			A_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].admin1 // \"\"" | tr '[:upper:]' '[:lower:]')
+			COUNTRY_NAME=$(echo "$GEO_RESPONSE" | jq -r ".results[$i].country // \"\"" | tr '[:upper:]' '[:lower:]')
 
 			if [[ "$QUERY_LOWER" == *"$C_NAME"* ]] && { [[ "$QUERY_LOWER" == *"$COUNTRY_NAME"* ]] || [[ "$QUERY_LOWER" == *"$A_NAME"* ]] || [ -z "$COUNTRY_NAME" ]; }; then
 				INDEX=$i
@@ -406,7 +410,8 @@ fetch_weather() {
 	local hourly_metrics="pressure_msl"
 	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset"
 
-	local API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
+	local API_URL
+	API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
 	RESPONSE=$(curl -fsSL "$API_URL")
 
 	if [ -z "$RESPONSE" ]; then
