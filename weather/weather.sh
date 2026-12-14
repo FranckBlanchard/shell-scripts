@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.6.0"
+VERSION="0.7.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -231,6 +231,28 @@ country_code_to_flag() {
 	fi
 }
 
+# Formate une date ISO (AAAA-MM-JJ) en français, sans dépendre de la locale installée
+format_french_date() {
+	local iso_date="${1:-}"
+	local year month day weekday day_label
+	local -a weekdays=(dimanche lundi mardi mercredi jeudi vendredi samedi)
+	local -a months=(janvier février mars avril mai juin juillet août septembre octobre novembre décembre)
+
+	if ! [[ "$iso_date" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]]; then
+		return 1
+	fi
+
+	year="${BASH_REMATCH[1]}"
+	month=$((10#${BASH_REMATCH[2]}))
+	day=$((10#${BASH_REMATCH[3]}))
+
+	weekday=$(date -d "$iso_date" +%u) || return 1
+	day_label=$day
+	((day == 1)) && day_label="1er"
+
+	printf '%s %s %s %s' "${weekdays[weekday % 7]}" "$day_label" "${months[month - 1]}" "$year"
+}
+
 # Fonction pour traduire le weather_code WMO
 get_weather_description() {
 	case "$1" in
@@ -335,6 +357,7 @@ calculate_pressure_trend() {
 get_weather_data() {
 	CURRENT_TIME=$(json_get '.current.time')
 	CURRENT_DATE="${CURRENT_TIME%%T*}"
+	DATE_FR=$(format_french_date "$CURRENT_DATE") || DATE_FR="$CURRENT_DATE"
 	TODAY_INDEX=$(jq -r --arg current_date "$CURRENT_DATE" '.daily.time | index($current_date) // empty' <<<"$RESPONSE")
 	if ! [[ "$TODAY_INDEX" =~ ^[0-9]+$ ]]; then
 		echo "Erreur : impossible de trouver les données météo pour aujourd'hui." >&2
@@ -381,7 +404,7 @@ get_weather_data() {
 	LOCATION_STR="$MATCHED_NAME"
 	[ -n "$REGION" ] && LOCATION_STR="$LOCATION_STR, $REGION"
 	COUNTRY_FLAG=$(country_code_to_flag "$COUNTRY_CODE")
-	[ -n "$COUNTRY" ] && LOCATION_STR="$LOCATION_STR, ${COUNTRY_FLAG:+$COUNTRY_FLAG }$COUNTRY"
+	[ -n "$COUNTRY" ] && LOCATION_STR="$LOCATION_STR, $COUNTRY ${COUNTRY_FLAG:+$COUNTRY_FLAG}"
 	# Extraction du fuseau horaire renvoyé par l'API (ex: America/Toronto)
 	API_TZ=$(json_get '.timezone // "UTC"')
 	# Extraction et mise en forme des dates/heures
@@ -428,8 +451,9 @@ fetch_weather() {
 # Fonction d'affichage de la météo
 display_weather() {
 	echo "=================================================="
-	echo " Météo actuelle à $LOCATION_STR"
-	echo " Latitude : ${LAT}  |  Longitude : ${LON}"
+	echo " 🌤️ Météo actuelle — ${DATE_FR}"
+	echo " 📍 ${LOCATION_STR}"
+	echo " 🧭 Latitude : ${LAT}  |  Longitude : ${LON}"
 	echo "=================================================="
 	echo " Heure locale (ici)  : ${LOCAL_TIME}"
 	echo " Heure du lieu       : ${DEST_TIME}"
@@ -438,9 +462,9 @@ display_weather() {
 	echo " Coucher du soleil     : 🌇 ${SUNSET}"
 	echo " Durée du jour         : ${DAYLIGHT_DURATION}"
 	echo "--------------------------------------------------"
-	echo " Température            : 🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti : ${APPARENT} ${TEMP_UNIT})"
-	echo " Maximum aujourd'hui    : 🌡️ ${TEMP_MAX} ${TEMP_UNIT}"
-	echo " Minimum aujourd'hui    : 🌡️ ${TEMP_MIN} ${TEMP_UNIT}"
+	echo " Température            : 🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti ${APPARENT} ${TEMP_UNIT})"
+	echo " Maximum : ▲ ${TEMP_MAX} ${TEMP_UNIT}  Minimum : ▼ ${TEMP_MIN} ${TEMP_UNIT}"
+	echo "--------------------------------------------------"
 	echo " Conditions             : ${CONDITION}"
 	echo " Humidité               : 💧 ${HUMIDITY} ${HUM_UNIT}"
 	echo " Vent                   : 💨 ${WIND} ${WIND_UNIT}"
