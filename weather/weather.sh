@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.7.0"
+VERSION="0.8.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -278,6 +278,23 @@ get_weather_description() {
 	*) echo "❓ Inconnu (code $1)" ;;
 	esac
 }
+
+# Indique si un code météo WMO correspond à des précipitations liquides
+is_rain_code() {
+	case "$1" in
+	51 | 53 | 55 | 56 | 57 | 61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 | 95 | 96 | 99) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# Indique si un code météo WMO correspond à de la neige
+is_snow_code() {
+	case "$1" in
+	71 | 73 | 75 | 77 | 85 | 86) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 json_get() {
 	jq -r "$1" <<<"$RESPONSE"
 }
@@ -401,6 +418,28 @@ get_weather_data() {
 	CODE=$(json_get '.current.weather_code')
 	CONDITION=$(get_weather_description "$CODE")
 
+	# Précipitations : intensité actuelle et cumul du jour
+	CURRENT_PRECIPITATION=$(json_get '.current.precipitation // 0')
+	CURRENT_PRECIPITATION_INTERVAL=$(json_get '.current.interval // 3600')
+	PRECIPITATION_VISIBLE=false
+	if is_rain_code "$CODE"; then
+		PRECIPITATION_VISIBLE=true
+	elif ! is_snow_code "$CODE" && awk -v value="$CURRENT_PRECIPITATION" 'BEGIN { exit !(value + 0 > 0) }'; then
+		PRECIPITATION_VISIBLE=true
+	fi
+	PRECIP_RATE_MMH=$(LC_ALL=C awk -v value="$CURRENT_PRECIPITATION" -v interval="$CURRENT_PRECIPITATION_INTERVAL" 'BEGIN { if (interval > 0) printf "%.1f", value * 3600 / interval; else printf "%.1f", 0 }')
+	PRECIP_TOTAL_MM=$(json_get ".daily.precipitation_sum[$TODAY_INDEX] // 0")
+	PRECIP_FALLEN=$(jq -r --arg date "$CURRENT_DATE" --arg hour "${CURRENT_TIME:0:13}" '
+		[ .hourly.time as $times
+		| .hourly.precipitation as $values
+		| range(0; ($times | length)) as $i
+		| select(($times[$i] | startswith($date + "T")) and (($times[$i] | .[0:13]) <= $hour))
+		| ($values[$i] // 0)
+		] | add // 0
+	' <<<"$RESPONSE")
+	PRECIP_FALLEN_MM=$(LC_ALL=C awk -v value="$PRECIP_FALLEN" 'BEGIN { printf "%.1f", value }')
+	PRECIP_EXPECTED_MM=$(LC_ALL=C awk -v total="$PRECIP_TOTAL_MM" -v fallen="$PRECIP_FALLEN" 'BEGIN { expected = total - fallen; if (expected < 0) expected = 0; printf "%.1f", expected }')
+
 	LOCATION_STR="$MATCHED_NAME"
 	[ -n "$REGION" ] && LOCATION_STR="$LOCATION_STR, $REGION"
 	COUNTRY_FLAG=$(country_code_to_flag "$COUNTRY_CODE")
@@ -429,9 +468,9 @@ build_api_url() {
 
 # Fonction de requête api open-meteo.com
 fetch_weather() {
-	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,pressure_msl"
-	local hourly_metrics="pressure_msl"
-	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset"
+	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,pressure_msl,precipitation"
+	local hourly_metrics="pressure_msl,precipitation"
+	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum"
 
 	local API_URL
 	API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
@@ -466,6 +505,10 @@ display_weather() {
 	echo " Maximum : ▲ ${TEMP_MAX} ${TEMP_UNIT}  Minimum : ▼ ${TEMP_MIN} ${TEMP_UNIT}"
 	echo "--------------------------------------------------"
 	echo " Conditions             : ${CONDITION}"
+	if [[ "$PRECIPITATION_VISIBLE" == true ]]; then
+		echo " Précipitations         : 🌧️ ${PRECIP_RATE_MMH} mm/h"
+		echo " Cumul du jour          : ${PRECIP_FALLEN_MM} mm déjà tombés · ${PRECIP_EXPECTED_MM} mm attendus d'ici minuit"
+	fi
 	echo " Humidité               : 💧 ${HUMIDITY} ${HUM_UNIT}"
 	echo " Vent                   : 💨 ${WIND} ${WIND_UNIT}"
 	echo " Pression atmosphérique : ⏲️ ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
