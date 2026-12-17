@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.8.0"
+VERSION="0.9.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -253,6 +253,49 @@ format_french_date() {
 	printf '%s %s %s %s' "${weekdays[weekday % 7]}" "$day_label" "${months[month - 1]}" "$year"
 }
 
+# Formate la phase lunaire (fraction 0..1) en icône, libellé et illumination approximative
+format_moon_phase() {
+	local frac="${1:-}"
+	local icon label pct phase
+
+	if ! [[ "$frac" =~ ^(0(\.[0-9]+)?|\.[0-9]+|1(\.0+)?)$ ]]; then
+		printf '%s' "❓ Indisponible"
+		return 0
+	fi
+
+	IFS=$'\t' read -r icon label pct phase < <(LC_ALL=C awk -v f="$frac" '
+		BEGIN {
+			# Normalise dans [0, 1)
+			f = f % 1
+			if (f < 0) f += 1
+
+			# Illumination approximative en % (0% à nouvelle lune, 100% à pleine lune)
+			pi = 3.141592653589793
+			illum = int(0.5 * (1.0 - cos(2.0 * pi * f)) * 100.0 + 0.5)
+
+			# 8 octants centrés autour de 0, 0.125, 0.25, ...
+			idx = int(((f + 0.0625) * 8.0)) % 8
+
+			if (idx == 0)      { icon = "🌑"; label = "Nouvelle lune" }
+			else if (idx == 1) { icon = "🌒"; label = "Premier croissant" }
+			else if (idx == 2) { icon = "🌓"; label = "Premier quartier" }
+			else if (idx == 3) { icon = "🌔"; label = "Gibbeuse croissante" }
+			else if (idx == 4) { icon = "🌕"; label = "Pleine lune" }
+			else if (idx == 5) { icon = "🌖"; label = "Gibbeuse décroissante" }
+			else if (idx == 6) { icon = "🌗"; label = "Dernier quartier" }
+			else               { icon = "🌘"; label = "Dernier croissant" }
+
+			printf "%s\t%s\t%d\t%.3f\n", icon, label, illum, f
+		}')
+
+	if [[ -z "${icon:-}" || -z "${label:-}" || ! "${pct:-}" =~ ^[0-9]+$ || ! "${phase:-}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+		printf '%s' "❓ Indisponible"
+		return 0
+	fi
+
+	printf '%s %s (illumination ~%s%% · phase %s)' "$icon" "$label" "$pct" "$phase"
+}
+
 # Fonction pour traduire le weather_code WMO
 get_weather_description() {
 	case "$1" in
@@ -392,6 +435,16 @@ get_weather_data() {
 	SUNRISE_SEC=$(date -d "$SUNRISE_ISO" +%s)
 	SUNSET_SEC=$(date -d "$SUNSET_ISO" +%s)
 
+	MOON_PHASE_RAW=$(json_get ".daily.moon_phase[$TODAY_INDEX] // empty")
+	MOON_PHASE=$(format_moon_phase "$MOON_PHASE_RAW")
+
+	MOONRISE_ISO=$(json_get ".daily.moonrise[$TODAY_INDEX] // empty")
+	MOONSET_ISO=$(json_get ".daily.moonset[$TODAY_INDEX] // empty")
+	MOONRISE="—"
+	MOONSET="—"
+	[[ -n "$MOONRISE_ISO" ]] && MOONRISE=$(date -d "$MOONRISE_ISO" "+%H:%M" 2>/dev/null || echo "—")
+	[[ -n "$MOONSET_ISO" ]] && MOONSET=$(date -d "$MOONSET_ISO" "+%H:%M" 2>/dev/null || echo "—")
+
 	DAYLIGHT_SEC=$((SUNSET_SEC - SUNRISE_SEC))
 
 	DAYLIGHT_H=$((DAYLIGHT_SEC / 3600))
@@ -470,8 +523,7 @@ build_api_url() {
 fetch_weather() {
 	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,pressure_msl,precipitation"
 	local hourly_metrics="pressure_msl,precipitation"
-	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum"
-
+	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,moon_phase,moonrise,moonset,precipitation_sum"
 	local API_URL
 	API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
 	RESPONSE=$(curl -fsSL "$API_URL")
@@ -500,6 +552,9 @@ display_weather() {
 	echo " Lever du soleil       : 🌅 ${SUNRISE}"
 	echo " Coucher du soleil     : 🌇 ${SUNSET}"
 	echo " Durée du jour         : ${DAYLIGHT_DURATION}"
+	echo ""
+	echo " Phase lunaire         : ${MOON_PHASE}"
+	echo " Lever / Coucher lune  : 🌙 ${MOONRISE} / ${MOONSET}"
 	echo "--------------------------------------------------"
 	echo " Température            : 🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti ${APPARENT} ${TEMP_UNIT})"
 	echo " Maximum : ▲ ${TEMP_MAX} ${TEMP_UNIT}  Minimum : ▼ ${TEMP_MIN} ${TEMP_UNIT}"
