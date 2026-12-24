@@ -13,14 +13,16 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.9.0"
+VERSION="0.9.1"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
+# Vérifie qu'une version respecte le format X.Y.Z
 is_valid_version() {
 	[[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
+# Indique si une version est plus récente qu'une autre
 version_is_newer() {
 	local -a latest_parts current_parts
 	local index
@@ -39,7 +41,8 @@ version_is_newer() {
 	return 1
 }
 
-download_update() {
+# Télécharge et installe la dernière version publiée du script
+update() {
 	local source_path="${BASH_SOURCE[0]}"
 	local installed_path
 	local latest_version
@@ -124,6 +127,7 @@ download_update() {
 }
 # Fonction d'affichage de l'aide
 show_help() {
+	echo ""
 	echo "Usage: weather <nom_de_ville> [pays_ou_region] [options]"
 	echo ""
 	echo "Affiche la météo actuelle pour la ville spécifiée."
@@ -139,26 +143,31 @@ show_help() {
 	echo "  -u, --update Met à jour weather vers la dernière version publiée"
 	echo "  -h, --help   Affiche ce message d'aide"
 	echo "  -v, --version Affiche la version du script"
+	echo ""
 }
 # Fonction qui affiche la version courante
 show_version() {
 	local latest_version
+	local version_message
 
-	echo "weather v$VERSION"
+	echo ""
 	if ! latest_version=$(check_latest_version); then
-		echo "Impossible de vérifier la dernière version (connexion indisponible)." >&2
+		echo "weather v$VERSION — Impossible de vérifier la dernière version (connexion indisponible)." >&2
+		echo ""
 		return 0
 	fi
 
 	if ! is_valid_version "$latest_version"; then
-		echo "Erreur : numéro de version distant invalide : '$latest_version'." >&2
+		echo "weather v$VERSION — Erreur : numéro de version distant invalide : '$latest_version'." >&2
+		echo ""
 		return 1
 	elif version_is_newer "$latest_version" "$VERSION"; then
-		echo
-		echo "Une nouvelle version (v$latest_version) est disponible."
+		version_message="Une nouvelle version (v$latest_version) est disponible."
 	else
-		echo "Vous utilisez la dernière version disponible."
+		version_message="Vous utilisez la dernière version disponible."
 	fi
+	echo "weather v$VERSION — ${version_message}"
+	echo ""
 }
 # Fonction de vérification des dépendances
 check_command() {
@@ -231,6 +240,36 @@ country_code_to_flag() {
 	fi
 }
 
+# Convertit une direction en degrés (origine du vent) en libellé lisible
+wind_direction_description() {
+	local degrees="$1"
+	local index opposite_index
+	local cardinal opposite
+	local origin_prefix destination_article
+	local -a cardinals=(nord nord-est est sud-est sud sud-ouest ouest nord-ouest)
+
+	if ! [[ "$degrees" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+		return 1
+	fi
+
+	index=$(LC_ALL=C awk -v degrees="$degrees" 'BEGIN { printf "%d", int((degrees + 22.5) / 45) % 8 }')
+	opposite_index=$(((index + 4) % 8))
+	cardinal="${cardinals[index]}"
+	opposite="${cardinals[opposite_index]}"
+
+	case "$cardinal" in
+	est | ouest) origin_prefix="d'" ;;
+	*) origin_prefix="du " ;;
+	esac
+
+	case "$opposite" in
+	est | ouest) destination_article="vers l'" ;;
+	*) destination_article="vers le " ;;
+	esac
+
+	printf 'vent %s%s, soufflant %s%s' "$origin_prefix" "$cardinal" "$destination_article" "$opposite"
+}
+
 # Formate une date ISO (AAAA-MM-JJ) en français, sans dépendre de la locale installée
 format_french_date() {
 	local iso_date="${1:-}"
@@ -256,14 +295,14 @@ format_french_date() {
 # Formate la phase lunaire (fraction 0..1) en icône, libellé et illumination approximative
 format_moon_phase() {
 	local frac="${1:-}"
-	local icon label pct phase
+	local icon label pct
 
 	if ! [[ "$frac" =~ ^(0(\.[0-9]+)?|\.[0-9]+|1(\.0+)?)$ ]]; then
 		printf '%s' "❓ Indisponible"
 		return 0
 	fi
 
-	IFS=$'\t' read -r icon label pct phase < <(LC_ALL=C awk -v f="$frac" '
+	IFS=$'\t' read -r icon label pct < <(LC_ALL=C awk -v f="$frac" '
 		BEGIN {
 			# Normalise dans [0, 1)
 			f = f % 1
@@ -285,15 +324,43 @@ format_moon_phase() {
 			else if (idx == 6) { icon = "🌗"; label = "Dernier quartier" }
 			else               { icon = "🌘"; label = "Dernier croissant" }
 
-			printf "%s\t%s\t%d\t%.3f\n", icon, label, illum, f
+			printf "%s\t%s\t%d\n", icon, label, illum
 		}')
 
-	if [[ -z "${icon:-}" || -z "${label:-}" || ! "${pct:-}" =~ ^[0-9]+$ || ! "${phase:-}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+	if [[ -z "${icon:-}" || -z "${label:-}" || ! "${pct:-}" =~ ^[0-9]+$ ]]; then
 		printf '%s' "❓ Indisponible"
 		return 0
 	fi
 
-	printf '%s %s (illumination ~%s%% · phase %s)' "$icon" "$label" "$pct" "$phase"
+	printf '%s %s (illumination ~%s%%)' "$icon" "$label" "$pct"
+}
+
+# Formate un lever ou coucher de lune ; si absent aujourd'hui, indique le prochain le lendemain
+format_moon_event() {
+	local today_iso="$1"
+	local next_iso="$2"
+	local label="$3"
+	local event_time next_time
+
+	if [[ -n "$today_iso" ]]; then
+		if ! event_time=$(date -d "$today_iso" "+%H:%M" 2>/dev/null); then
+			printf '—'
+			return 0
+		fi
+		printf '%s' "$event_time"
+		return 0
+	fi
+
+	if [[ -n "$next_iso" ]]; then
+		if ! next_time=$(date -d "$next_iso" "+%H:%M" 2>/dev/null); then
+			printf 'indisponible'
+			return 0
+		fi
+		printf 'prochain %s demain à %s' "$label" "$next_time"
+		return 0
+	fi
+
+	printf 'indisponible'
 }
 
 # Fonction pour traduire le weather_code WMO
@@ -338,10 +405,12 @@ is_snow_code() {
 	esac
 }
 
+# Extrait une valeur de la réponse JSON avec jq
 json_get() {
 	jq -r "$1" <<<"$RESPONSE"
 }
 
+# Calcule la tendance de pression sur 3 h et 6 h
 calculate_pressure_trend() {
 	local current_time="$1"
 	local current_pressure="$2"
@@ -440,10 +509,15 @@ get_weather_data() {
 
 	MOONRISE_ISO=$(json_get ".daily.moonrise[$TODAY_INDEX] // empty")
 	MOONSET_ISO=$(json_get ".daily.moonset[$TODAY_INDEX] // empty")
-	MOONRISE="—"
-	MOONSET="—"
-	[[ -n "$MOONRISE_ISO" ]] && MOONRISE=$(date -d "$MOONRISE_ISO" "+%H:%M" 2>/dev/null || echo "—")
-	[[ -n "$MOONSET_ISO" ]] && MOONSET=$(date -d "$MOONSET_ISO" "+%H:%M" 2>/dev/null || echo "—")
+	NEXT_INDEX=$((TODAY_INDEX + 1))
+	MOONRISE_NEXT_ISO=$(json_get ".daily.moonrise[$NEXT_INDEX] // empty")
+	MOONSET_NEXT_ISO=$(json_get ".daily.moonset[$NEXT_INDEX] // empty")
+	MOONRISE=$(format_moon_event "$MOONRISE_ISO" "$MOONRISE_NEXT_ISO" "lever")
+	MOONSET=$(format_moon_event "$MOONSET_ISO" "$MOONSET_NEXT_ISO" "coucher")
+	MOON_EVENTS_TWO_LINES=false
+	if [[ -z "$MOONRISE_ISO" || -z "$MOONSET_ISO" ]]; then
+		MOON_EVENTS_TWO_LINES=true
+	fi
 
 	DAYLIGHT_SEC=$((SUNSET_SEC - SUNRISE_SEC))
 
@@ -460,6 +534,28 @@ get_weather_data() {
 
 	WIND=$(json_get '.current.wind_speed_10m')
 	WIND_UNIT=$(json_get '.current_units.wind_speed_10m')
+	WIND_DIRECTION=$(json_get '.current.wind_direction_10m // empty')
+	WIND_DIRECTION_TEXT=""
+	if ! WIND_DIRECTION_TEXT=$(wind_direction_description "$WIND_DIRECTION"); then
+		WIND_DIRECTION_TEXT=""
+	fi
+	WIND_GUSTS=$(json_get '.current.wind_gusts_10m // empty')
+	WIND_GUSTS_UNIT=$(json_get '.current_units.wind_gusts_10m // empty')
+	WIND_GUSTS_UNIT="${WIND_GUSTS_UNIT:-$WIND_UNIT}"
+	WIND_DISPLAY="💨 ${WIND} ${WIND_UNIT}"
+	if [[ "$WIND" =~ ^0+([.]0+)?$ ]]; then
+		# Vent nul : la direction n'a pas de sens, seules les rafales non nulles restent utiles
+		if [[ "$WIND_GUSTS" =~ ^[0-9]+([.][0-9]+)?$ ]] && ! [[ "$WIND_GUSTS" =~ ^0+([.]0+)?$ ]]; then
+			WIND_DISPLAY+=" (calme, rafales ${WIND_GUSTS} ${WIND_GUSTS_UNIT})"
+		else
+			WIND_DISPLAY+=" (calme)"
+		fi
+	else
+		[[ -n "$WIND_DIRECTION_TEXT" ]] && WIND_DISPLAY+=" ${WIND_DIRECTION_TEXT}"
+		if [[ "$WIND_GUSTS" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+			WIND_DISPLAY+=" (rafales ${WIND_GUSTS} ${WIND_GUSTS_UNIT})"
+		fi
+	fi
 
 	PRESSURE=$(json_get '.current.pressure_msl')
 	PRESS_UNIT=$(json_get '.current_units.pressure_msl')
@@ -515,13 +611,13 @@ build_api_url() {
 	API_URL+="&current=${current_metrics}"
 	API_URL+="&hourly=${hourly_metrics}"
 	API_URL+="&daily=${daily_metrics}"
-	API_URL+="&timezone=auto&past_days=1&forecast_days=1"
+	API_URL+="&timezone=auto&past_days=1&forecast_days=2"
 	echo "$API_URL"
 }
 
 # Fonction de requête api open-meteo.com
 fetch_weather() {
-	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,pressure_msl,precipitation"
+	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,precipitation"
 	local hourly_metrics="pressure_msl,precipitation"
 	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,moon_phase,moonrise,moonset,precipitation_sum"
 	local API_URL
@@ -539,39 +635,139 @@ fetch_weather() {
 	fi
 }
 
-# Fonction d'affichage de la météo
-display_weather() {
-	echo "=================================================="
-	echo " 🌤️ Météo actuelle — ${DATE_FR}"
-	echo " 📍 ${LOCATION_STR}"
-	echo " 🧭 Latitude : ${LAT}  |  Longitude : ${LON}"
-	echo "=================================================="
-	echo " Heure locale (ici)  : ${LOCAL_TIME}"
-	echo " Heure du lieu       : ${DEST_TIME}"
-	echo "--------------------------------------------------"
-	echo " Lever du soleil       : 🌅 ${SUNRISE}"
-	echo " Coucher du soleil     : 🌇 ${SUNSET}"
-	echo " Durée du jour         : ${DAYLIGHT_DURATION}"
-	echo ""
-	echo " Phase lunaire         : ${MOON_PHASE}"
-	echo " Lever / Coucher lune  : 🌙 ${MOONRISE} / ${MOONSET}"
-	echo "--------------------------------------------------"
-	echo " Température            : 🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti ${APPARENT} ${TEMP_UNIT})"
-	echo " Maximum : ▲ ${TEMP_MAX} ${TEMP_UNIT}  Minimum : ▼ ${TEMP_MIN} ${TEMP_UNIT}"
-	echo "--------------------------------------------------"
-	echo " Conditions             : ${CONDITION}"
-	if [[ "$PRECIPITATION_VISIBLE" == true ]]; then
-		echo " Précipitations         : 🌧️ ${PRECIP_RATE_MMH} mm/h"
-		echo " Cumul du jour          : ${PRECIP_FALLEN_MM} mm déjà tombés · ${PRECIP_EXPECTED_MM} mm attendus d'ici minuit"
+# Affiche un séparateur de section, ou une ligne vide si le caractère est vide
+print_rule() {
+	# Caractère du séparateur et largeur ; un caractère vide demande une ligne vide
+	local sign="${1:-}"
+	local width="${2:-}"
+	local line
+
+	# Caractère vide : afficher simplement un saut de ligne
+	if [[ -z "$sign" ]]; then
+		printf '\n'
+		return 0
 	fi
-	echo " Humidité               : 💧 ${HUMIDITY} ${HUM_UNIT}"
-	echo " Vent                   : 💨 ${WIND} ${WIND_UNIT}"
-	echo " Pression atmosphérique : ⏲️ ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
-	echo "=================================================="
+
+	# Un séparateur nécessite une largeur numérique strictement positive
+	if ! [[ "$width" =~ ^[0-9]+$ ]] || ((width == 0)); then
+		return 1
+	fi
+
+	# Construit une chaîne d'espaces de la largeur voulue, puis remplace chaque espace par le caractère
+	printf -v line '%*s' "$width" ''
+	printf '%s\n' "${line// /$sign}"
 }
 
-main() {
+# Affiche une ligne centrée par rapport à la largeur donnée
+print_centered_line() {
+	local text="$1"
+	local width="$2"
+	local text_width padding
 
+	text_width=$(printf '%s\n' "$text" | wc -L)
+	padding=$(((width - text_width) / 2))
+	((padding < 0)) && padding=0
+	printf '%*s%s\n' "$padding" "" "$text"
+}
+
+# Affiche une ligne alignée en tenant compte des caractères UTF-8
+print_aligned_line() {
+	local label="$1"
+	local value="$2"
+	local padding
+
+	# Longueur du plus long libellé (« Pression atmosphérique ») pour aligner les « : »
+	padding=$((22 - ${#label}))
+	# ${#label} compte les caractères (accents inclus) et le padding ne devient jamais négatif
+	((padding < 0)) && padding=0
+	printf ' %s%*s : %s\n' "$label" "$padding" "" "$value"
+}
+
+# Affiche l'en-tête : titre, date, ville et coordonnées
+display_header() {
+	local rule_width="$1"
+
+	print_centered_line "Météo actuelle" "$rule_width"
+	echo ""
+	print_centered_line "${DATE_FR}" "$rule_width"
+	echo ""
+	print_centered_line "${LOCATION_STR}" "$rule_width"
+	print_centered_line "Latitude : ${LAT}  |  Longitude : ${LON}" "$rule_width"
+}
+
+# Affiche l'heure locale et l'heure du lieu
+display_time() {
+	print_aligned_line "Heure locale" "$LOCAL_TIME"
+	print_aligned_line "Heure à ${MATCHED_NAME}" "$DEST_TIME"
+}
+
+# Affiche les informations du soleil
+display_sun() {
+	print_aligned_line "Lever du soleil" "🌅 ${SUNRISE}"
+	print_aligned_line "Coucher du soleil" "🌇 ${SUNSET}"
+	print_aligned_line "Durée du jour" "${DAYLIGHT_DURATION}"
+}
+
+# Affiche les informations de la lune
+display_moon() {
+	print_aligned_line "Phase lunaire" "${MOON_PHASE}"
+	if [[ "$MOON_EVENTS_TWO_LINES" == true ]]; then
+		print_aligned_line "Lever de lune" "🌙 ${MOONRISE}"
+		print_aligned_line "Coucher de lune" "🌙 ${MOONSET}"
+	else
+		print_aligned_line "Lever / Coucher lune" "🌙 ${MOONRISE} / ${MOONSET}"
+	fi
+}
+
+# Affiche les informations de température
+display_temperature() {
+	print_aligned_line "Température" "🌡️ ${TEMP} ${TEMP_UNIT} (Ressenti ${APPARENT} ${TEMP_UNIT})"
+	echo " Maximum : ▲ ${TEMP_MAX} ${TEMP_UNIT}  Minimum : ▼ ${TEMP_MIN} ${TEMP_UNIT}"
+}
+
+# Affiche les conditions, l'humidité, le vent et la pression
+display_conditions() {
+	local wind_line="$1"
+
+	print_aligned_line "Conditions" "${CONDITION}"
+	if [[ "$PRECIPITATION_VISIBLE" == true ]]; then
+		print_aligned_line "Précipitations" "🌧️ ${PRECIP_RATE_MMH} mm/h"
+		print_aligned_line "Cumul du jour" "${PRECIP_FALLEN_MM} mm déjà tombés · ${PRECIP_EXPECTED_MM} mm attendus d'ici minuit"
+	fi
+	print_aligned_line "Humidité" "💧 ${HUMIDITY} ${HUM_UNIT}"
+	printf '%s\n' "$wind_line"
+	print_aligned_line "Pression atmosphérique" "⏲️ ${PRESSURE} ${PRESS_UNIT} ${PRESSURE_TREND}"
+}
+
+# Fonction d'affichage de la météo
+display_weather() {
+	local wind_line rule_width
+	# Caractère du cadre : ligne double Unicode (U+2550), à ne pas confondre avec « = »
+	local frame_char="═"
+	# Caractère des séparateurs de section : ligne simple Unicode (U+2500), à ne pas confondre avec « - »
+	local section_char="─"
+
+	wind_line=$(print_aligned_line "Vent" "$WIND_DISPLAY")
+	rule_width=$(printf '%s\n' "$wind_line" | wc -L)
+	((rule_width < 80)) && rule_width=80
+
+	print_rule "$frame_char" "$rule_width"
+	display_header "$rule_width"
+	print_rule "$frame_char" "$rule_width"
+	display_time
+	print_rule "$section_char" "$rule_width"
+	display_sun
+	print_rule ""
+	display_moon
+	print_rule "$section_char" "$rule_width"
+	display_temperature
+	print_rule "$section_char" "$rule_width"
+	display_conditions "$wind_line"
+	print_rule "$frame_char" "$rule_width"
+}
+
+# Analyse les options de la ligne de commande
+parse_args() {
 	# Analyse des options
 	RAW_JSON=false
 	UPDATE=false
@@ -603,20 +799,32 @@ main() {
 			;;
 		esac
 	done
+}
+
+# Gère la mise à jour et l'absence de ville avant la récupération de la météo
+handle_update_or_help() {
 	if [ "$UPDATE" = true ]; then
 		if [ "${#ARGS[@]}" -ne 0 ]; then
 			echo "Erreur : --update ne peut pas être combiné avec une ville." >&2
-			return 2
+			exit 2
 		fi
 		check_command curl
-		download_update
-		return $?
+		update
+		exit $?
 	fi
 	# Vérification : si aucun nom de ville n'est fourni, afficher l'aide et quitter
 	if [ "${#ARGS[@]}" -eq 0 ]; then
 		show_help
 		exit 0
 	fi
+}
+
+# Point d'entrée : orchestre l'analyse des options et l'affichage météo
+main() {
+	# Analyse des arguments et gestion des options particulières
+	parse_args "$@"
+	handle_update_or_help
+
 	# Reconstruction de la chaîne de recherche de la ville à partir des arguments restants
 	SEARCH_INPUT="${ARGS[*]}"
 	# Vérification des dépendances
