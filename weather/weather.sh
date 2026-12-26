@@ -13,7 +13,7 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.9.1"
+VERSION="0.9.2"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
 
@@ -526,6 +526,26 @@ get_weather_data() {
 
 	DAYLIGHT_DURATION=$(printf "%dh %02dmin" "$DAYLIGHT_H" "$DAYLIGHT_M")
 
+	DAYLIGHT_TREND=""
+	YESTERDAY_INDEX=$((TODAY_INDEX - 1))
+	if ((YESTERDAY_INDEX >= 0)); then
+		YESTERDAY_SUNRISE_ISO=$(json_get ".daily.sunrise[$YESTERDAY_INDEX] // empty")
+		YESTERDAY_SUNSET_ISO=$(json_get ".daily.sunset[$YESTERDAY_INDEX] // empty")
+		if [[ -n "$YESTERDAY_SUNRISE_ISO" && -n "$YESTERDAY_SUNSET_ISO" ]] &&
+			YESTERDAY_SUNRISE_SEC=$(date -d "$YESTERDAY_SUNRISE_ISO" +%s 2>/dev/null) &&
+			YESTERDAY_SUNSET_SEC=$(date -d "$YESTERDAY_SUNSET_ISO" +%s 2>/dev/null); then
+			YESTERDAY_DAYLIGHT_SEC=$((YESTERDAY_SUNSET_SEC - YESTERDAY_SUNRISE_SEC))
+			DAYLIGHT_DIFF_MIN=$(((DAYLIGHT_SEC - YESTERDAY_DAYLIGHT_SEC) / 60))
+			if ((DAYLIGHT_DIFF_MIN > 0)); then
+				DAYLIGHT_TREND="(↗ ${DAYLIGHT_DIFF_MIN} mn de plus qu'hier)"
+			elif ((DAYLIGHT_DIFF_MIN < 0)); then
+				DAYLIGHT_TREND="(↘ $((-DAYLIGHT_DIFF_MIN)) mn de moins qu'hier)"
+			else
+				DAYLIGHT_TREND="(→ 0 mn comme hier)"
+			fi
+		fi
+	fi
+
 	APPARENT=$(json_get '.current.apparent_temperature')
 	TEMP_UNIT=$(json_get '.current_units.temperature_2m')
 
@@ -567,27 +587,47 @@ get_weather_data() {
 	CODE=$(json_get '.current.weather_code')
 	CONDITION=$(get_weather_description "$CODE")
 
-	# Précipitations : intensité actuelle et cumul du jour
-	CURRENT_PRECIPITATION=$(json_get '.current.precipitation // 0')
+	# Précipitations : pluie (mm) et neige (cm), intensité actuelle et cumul du jour
 	CURRENT_PRECIPITATION_INTERVAL=$(json_get '.current.interval // 3600')
-	PRECIPITATION_VISIBLE=false
-	if is_rain_code "$CODE"; then
-		PRECIPITATION_VISIBLE=true
-	elif ! is_snow_code "$CODE" && awk -v value="$CURRENT_PRECIPITATION" 'BEGIN { exit !(value + 0 > 0) }'; then
-		PRECIPITATION_VISIBLE=true
-	fi
-	PRECIP_RATE_MMH=$(LC_ALL=C awk -v value="$CURRENT_PRECIPITATION" -v interval="$CURRENT_PRECIPITATION_INTERVAL" 'BEGIN { if (interval > 0) printf "%.1f", value * 3600 / interval; else printf "%.1f", 0 }')
-	PRECIP_TOTAL_MM=$(json_get ".daily.precipitation_sum[$TODAY_INDEX] // 0")
-	PRECIP_FALLEN=$(jq -r --arg date "$CURRENT_DATE" --arg hour "${CURRENT_TIME:0:13}" '
+	CURRENT_RAIN=$(json_get '.current.rain // 0')
+	RAIN_RATE_MMH=$(LC_ALL=C awk -v value="$CURRENT_RAIN" -v interval="$CURRENT_PRECIPITATION_INTERVAL" 'BEGIN { if (interval > 0) printf "%.1f", value * 3600 / interval; else printf "%.1f", 0 }')
+	RAIN_TOTAL_MM=$(json_get ".daily.rain_sum[$TODAY_INDEX] // 0")
+	RAIN_FALLEN=$(jq -r --arg date "$CURRENT_DATE" --arg hour "${CURRENT_TIME:0:13}" '
 		[ .hourly.time as $times
-		| .hourly.precipitation as $values
+		| .hourly.rain as $values
 		| range(0; ($times | length)) as $i
 		| select(($times[$i] | startswith($date + "T")) and (($times[$i] | .[0:13]) <= $hour))
 		| ($values[$i] // 0)
 		] | add // 0
 	' <<<"$RESPONSE")
-	PRECIP_FALLEN_MM=$(LC_ALL=C awk -v value="$PRECIP_FALLEN" 'BEGIN { printf "%.1f", value }')
-	PRECIP_EXPECTED_MM=$(LC_ALL=C awk -v total="$PRECIP_TOTAL_MM" -v fallen="$PRECIP_FALLEN" 'BEGIN { expected = total - fallen; if (expected < 0) expected = 0; printf "%.1f", expected }')
+	RAIN_FALLEN_MM=$(LC_ALL=C awk -v value="$RAIN_FALLEN" 'BEGIN { printf "%.1f", value }')
+	RAIN_EXPECTED_MM=$(LC_ALL=C awk -v total="$RAIN_TOTAL_MM" -v fallen="$RAIN_FALLEN" 'BEGIN { expected = total - fallen; if (expected < 0) expected = 0; printf "%.1f", expected }')
+	RAIN_VISIBLE=false
+	if is_rain_code "$CODE"; then
+		RAIN_VISIBLE=true
+	elif awk -v current="$CURRENT_RAIN" -v fallen="$RAIN_FALLEN" 'BEGIN { exit !((current + 0 > 0) || (fallen + 0 > 0)) }'; then
+		RAIN_VISIBLE=true
+	fi
+
+	CURRENT_SNOWFALL=$(json_get '.current.snowfall // 0')
+	SNOW_RATE_CMH=$(LC_ALL=C awk -v value="$CURRENT_SNOWFALL" -v interval="$CURRENT_PRECIPITATION_INTERVAL" 'BEGIN { if (interval > 0) printf "%.1f", value * 3600 / interval; else printf "%.1f", 0 }')
+	SNOW_TOTAL_CM=$(json_get ".daily.snowfall_sum[$TODAY_INDEX] // 0")
+	SNOW_FALLEN=$(jq -r --arg date "$CURRENT_DATE" --arg hour "${CURRENT_TIME:0:13}" '
+		[ .hourly.time as $times
+		| .hourly.snowfall as $values
+		| range(0; ($times | length)) as $i
+		| select(($times[$i] | startswith($date + "T")) and (($times[$i] | .[0:13]) <= $hour))
+		| ($values[$i] // 0)
+		] | add // 0
+	' <<<"$RESPONSE")
+	SNOW_FALLEN_CM=$(LC_ALL=C awk -v value="$SNOW_FALLEN" 'BEGIN { printf "%.1f", value }')
+	SNOW_EXPECTED_CM=$(LC_ALL=C awk -v total="$SNOW_TOTAL_CM" -v fallen="$SNOW_FALLEN" 'BEGIN { expected = total - fallen; if (expected < 0) expected = 0; printf "%.1f", expected }')
+	SNOW_VISIBLE=false
+	if is_snow_code "$CODE"; then
+		SNOW_VISIBLE=true
+	elif awk -v current="$CURRENT_SNOWFALL" -v fallen="$SNOW_FALLEN" 'BEGIN { exit !((current + 0 > 0) || (fallen + 0 > 0)) }'; then
+		SNOW_VISIBLE=true
+	fi
 
 	LOCATION_STR="$MATCHED_NAME"
 	[ -n "$REGION" ] && LOCATION_STR="$LOCATION_STR, $REGION"
@@ -617,9 +657,9 @@ build_api_url() {
 
 # Fonction de requête api open-meteo.com
 fetch_weather() {
-	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,precipitation"
-	local hourly_metrics="pressure_msl,precipitation"
-	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,moon_phase,moonrise,moonset,precipitation_sum"
+	local current_metrics="temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,precipitation,rain,snowfall"
+	local hourly_metrics="pressure_msl,precipitation,rain,snowfall"
+	local daily_metrics="temperature_2m_max,temperature_2m_min,sunrise,sunset,moon_phase,moonrise,moonset,precipitation_sum,rain_sum,snowfall_sum"
 	local API_URL
 	API_URL=$(build_api_url "$current_metrics" "$hourly_metrics" "$daily_metrics")
 	RESPONSE=$(curl -fsSL "$API_URL")
@@ -705,7 +745,7 @@ display_time() {
 display_sun() {
 	print_aligned_line "Lever du soleil" "🌅 ${SUNRISE}"
 	print_aligned_line "Coucher du soleil" "🌇 ${SUNSET}"
-	print_aligned_line "Durée du jour" "${DAYLIGHT_DURATION}"
+	print_aligned_line "Durée du jour" "${DAYLIGHT_DURATION}${DAYLIGHT_TREND:+ ${DAYLIGHT_TREND}}"
 }
 
 # Affiche les informations de la lune
@@ -730,9 +770,13 @@ display_conditions() {
 	local wind_line="$1"
 
 	print_aligned_line "Conditions" "${CONDITION}"
-	if [[ "$PRECIPITATION_VISIBLE" == true ]]; then
-		print_aligned_line "Précipitations" "🌧️ ${PRECIP_RATE_MMH} mm/h"
-		print_aligned_line "Cumul du jour" "${PRECIP_FALLEN_MM} mm déjà tombés · ${PRECIP_EXPECTED_MM} mm attendus d'ici minuit"
+	if [[ "$RAIN_VISIBLE" == true ]]; then
+		print_aligned_line "Pluie" "🌧️ ${RAIN_RATE_MMH} mm/h"
+		print_aligned_line "Cumul de pluie" "${RAIN_FALLEN_MM} mm déjà tombés · ${RAIN_EXPECTED_MM} mm attendus d'ici minuit"
+	fi
+	if [[ "$SNOW_VISIBLE" == true ]]; then
+		print_aligned_line "Neige" "❄️ ${SNOW_RATE_CMH} cm/h"
+		print_aligned_line "Cumul de neige" "${SNOW_FALLEN_CM} cm déjà tombés · ${SNOW_EXPECTED_CM} cm attendus d'ici minuit"
 	fi
 	print_aligned_line "Humidité" "💧 ${HUMIDITY} ${HUM_UNIT}"
 	printf '%s\n' "$wind_line"
