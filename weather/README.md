@@ -56,6 +56,15 @@ weather Paris France
 weather "Trois-rivières Québec Canada"
 ```
 
+Sans argument, `weather` réutilise la dernière ville consultée. La ville est
+enregistrée dans `~/.config/weather/last_city` après chaque consultation
+réussie ; supprimez ce fichier pour retrouver l'affichage de l'aide :
+
+```bash
+weather Laval France
+weather
+```
+
 Pour afficher la réponse météo au format JSON :
 
 ```bash

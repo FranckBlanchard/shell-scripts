@@ -13,9 +13,12 @@ set -uo pipefail
 #   - curl pour les requêtes réseaux
 
 # Version du script
-VERSION="0.9.2"
+VERSION="0.10.0"
 GITHUB_RAW_BASE="https://raw.githubusercontent.com/FranckBlanchard/shell-scripts"
 VERSION_URL="${GITHUB_RAW_BASE}/master/weather/VERSION"
+
+# Fichier mémorisant la dernière ville consultée
+LAST_CITY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/weather/last_city"
 
 # Vérifie qu'une version respecte le format X.Y.Z
 is_valid_version() {
@@ -131,6 +134,7 @@ show_help() {
 	echo "Usage: weather <nom_de_ville> [pays_ou_region] [options]"
 	echo ""
 	echo "Affiche la météo actuelle pour la ville spécifiée."
+	echo "Sans argument, réutilise la dernière ville consultée si elle existe."
 	echo ""
 	echo "Exemples :"
 	echo "  weather Laval"
@@ -810,6 +814,47 @@ display_weather() {
 	print_rule "$frame_char" "$rule_width"
 }
 
+# Mémorise la dernière ville consultée ; un échec d'écriture n'interrompt pas
+# l'affichage météo
+save_last_city() {
+	local city="$1"
+	local config_dir
+	config_dir=$(dirname -- "$LAST_CITY_FILE")
+
+	if ! mkdir -p -- "$config_dir"; then
+		echo "Avertissement : impossible de créer le dossier de configuration '$config_dir'." >&2
+		return 1
+	fi
+
+	if ! printf '%s\n' "$city" >"$LAST_CITY_FILE"; then
+		echo "Avertissement : impossible d'enregistrer la dernière ville dans '$LAST_CITY_FILE'." >&2
+		return 1
+	fi
+}
+
+# Lit la dernière ville consultée ; échoue si le fichier est absent, vide ou
+# corrompu
+get_last_city() {
+	local city
+
+	if [[ ! -f "$LAST_CITY_FILE" ]]; then
+		return 1
+	fi
+
+	# $(<...) retire les sauts de ligne finaux ; on retire ensuite les espaces
+	# de début et de fin
+	city=$(<"$LAST_CITY_FILE")
+	city="${city#"${city%%[![:space:]]*}"}"
+	city="${city%"${city##*[![:space:]]}"}"
+
+	# Fichier vide ou contenant plusieurs lignes : pas de ville mémorisée
+	if [[ -z "$city" || "$city" == *$'\n'* ]]; then
+		return 1
+	fi
+
+	LAST_CITY="$city"
+}
+
 # Analyse les options de la ligne de commande
 parse_args() {
 	# Analyse des options
@@ -856,10 +901,15 @@ handle_update_or_help() {
 		update
 		exit $?
 	fi
-	# Vérification : si aucun nom de ville n'est fourni, afficher l'aide et quitter
+	# Vérification : si aucun nom de ville n'est fourni, utiliser la dernière
+	# ville consultée si elle existe, sinon afficher l'aide et quitter
 	if [ "${#ARGS[@]}" -eq 0 ]; then
-		show_help
-		exit 0
+		if get_last_city; then
+			ARGS=("$LAST_CITY")
+		else
+			show_help
+			exit 0
+		fi
 	fi
 }
 
@@ -876,6 +926,8 @@ main() {
 	check_command jq
 	# Exécution du géocodage
 	get_coordinates "$SEARCH_INPUT" || exit 1
+	# Mémorisation de la ville consultée pour le prochain appel sans argument
+	save_last_city "$SEARCH_INPUT"
 	# Récupération des données météo
 	fetch_weather
 	# Si l'option --json est présente, on affiche directement le JSON brut formaté
